@@ -1,62 +1,71 @@
-import argparse, json, shutil
-from pathlib import Path
+#!/usr/bin/env python
+import argparse, json, os, pathlib, shutil
 
-def to_bin(label: str):
-    t = (label or "").lower()
-    if t == "daytime": return "day"
-    if t in {"night", "dawn/dusk", "dawn", "dusk"}: return "night"
-    return None  # skip unknown
-
-def build(root: Path, out_root: Path, split: str, limit_per_class: int | None, copy: bool):
-    img_dir = root / f"images/100k/{split}"
-    ann_file = root / f"labels/classification_{split}.json"
-    if not img_dir.exists():
-        raise FileNotFoundError(f"Missing images dir: {img_dir}")
-    if not ann_file.exists():
-        raise FileNotFoundError(f"Missing annotations: {ann_file}")
-
-    (out_root/split/"day").mkdir(parents=True, exist_ok=True)
-    (out_root/split/"night").mkdir(parents=True, exist_ok=True)
-
-    data = json.load(open(ann_file, "r"))
-    counts = {"day":0, "night":0}
+def load_labels(json_path):
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    m = {}
     for item in data:
-        cls = to_bin(item["attributes"].get("timeofday"))
-        if cls is None:
-            continue
-        if limit_per_class and counts[cls] >= limit_per_class:
-            continue
-        src = img_dir / item["name"]
-        if not src.exists():
-            continue
-        dst = out_root / split / cls / src.name
-        if copy:
-            shutil.copy2(src, dst)
-        else:
-            try:
-                dst.symlink_to(src)  # Windows may need developer mode
-            except Exception:
-                shutil.copy2(src, dst)
-        counts[cls] += 1
+        name = item["name"]                 # e.g., "000001.jpg"
+        tod  = item.get("attributes", {}).get("timeofday", "other")
+        # normalize
+        if tod in ("daytime","day"): cls = "day"
+        elif tod in ("night"): cls = "night"
+        elif tod in ("dawn/dusk","dusk","dawn"): cls = "dawn_dusk"
+        else: cls = "other"
+        m[name] = cls
+    return m
 
-    print(f"[{split}] day={counts['day']} night={counts['night']} -> {out_root/split}")
+def link(src, dst, prefer_hardlink=True):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        return
+    try:
+        if prefer_hardlink:
+            os.link(src, dst)  # hardlink (fast, no extra space on NTFS)
+        else:
+            os.symlink(src, dst, target_is_directory=False)
+    except Exception:
+        shutil.copy2(src, dst)  # fallback
+
+def build_split(images_dir, labels_json, out_split_dir):
+    labels = load_labels(labels_json)
+    images_dir = pathlib.Path(images_dir)
+    out_split_dir = pathlib.Path(out_split_dir)
+
+    # ensure class dirs
+    classes = ["day","night","dawn_dusk","other"]
+    for c in classes:
+        (out_split_dir / c).mkdir(parents=True, exist_ok=True)
+
+    # iterate all images present
+    for p in images_dir.iterdir():
+        if not p.is_file(): continue
+        if p.suffix.lower() not in {".jpg",".jpeg",".png",".webp"}: continue
+        cls = labels.get(p.name, "other")
+        dst = out_split_dir / cls / p.name
+        link(p, dst, prefer_hardlink=True)
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="data/bdd100k", help="BDD100K root with images/ and labels/")
-    ap.add_argument("--out", default="data/bdd100k_daynight", help="Output folder (ImageFolder layout)")
-    ap.add_argument("--limit_train", type=int, default=200, help="Limit per class (train); 0 = no limit")
-    ap.add_argument("--limit_val", type=int, default=100, help="Limit per class (val); 0 = no limit")
-    ap.add_argument("--copy", action="store_true", help="Copy files instead of symlinks (default symlink+fallback)")
+    ap.add_argument("--images_root", required=True, help="e.g. data/bdd100k/images/100k")
+    ap.add_argument("--labels_train", required=True, help="path to train labels json")
+    ap.add_argument("--labels_val", required=True, help="path to val labels json")
+    ap.add_argument("--out_dir", default="data/bdd100k/daynight")
     args = ap.parse_args()
 
-    root = Path(args.root)
-    out = Path(args.out)
-    lt = None if args.limit_train == 0 else args.limit_train
-    lv = None if args.limit_val == 0 else args.limit_val
+    out_train = pathlib.Path(args.out_dir) / "train"
+    out_val   = pathlib.Path(args.out_dir) / "val"
 
-    build(root, out, "train", lt, copy=args.copy)
-    build(root, out, "val",   lv, copy=args.copy)
+    build_split(os.path.join(args.images_root, "train"),
+                args.labels_train, out_train)
+    build_split(os.path.join(args.images_root, "val"),
+                args.labels_val, out_val)
+
+    print(f"Built ImageFolder at: {args.out_dir}")
+    print("Structure:")
+    print(f"{args.out_dir}/train/<day|night|dawn_dusk|other>/*.jpg")
+    print(f"{args.out_dir}/val/<day|night|dawn_dusk|other>/*.jpg")
 
 if __name__ == "__main__":
     main()
