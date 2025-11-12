@@ -1,0 +1,21 @@
+run_name: bdd100k_scene_qcnn
+seed: 1337
+device: auto
+
+data:
+  kind: bdd100k_scene
+  root: data/bdd100k
+  img_size: 96
+  batch_size: 32
+  num_workers: 4
+
+train:
+  epochs: 10
+  lr: 1e-3
+  model: qcnn
+  save_dir: checkpoints
+
+quantum:
+  qbits: 6
+  patch: 8
+  n_layers: 2
